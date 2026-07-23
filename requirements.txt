@@ -1,0 +1,29 @@
+# ---------------------------------------------------------------------------
+# Core / v1
+# ---------------------------------------------------------------------------
+python-dotenv>=1.0
+faker>=24.0
+boto3>=1.34
+vaderSentiment>=3.3.2
+snowflake-connector-python>=3.7
+pandas>=2.1
+
+# Dashboard (v1+)
+streamlit>=1.33
+plotly>=5.20
+
+# ---------------------------------------------------------------------------
+# v2 — enrichment + Snowpark + LLM
+# ---------------------------------------------------------------------------
+langdetect>=1.0.9
+keybert>=0.8
+sentence-transformers>=2.6      # pulled in by KeyBERT (also installs torch)
+snowflake-snowpark-python>=1.14
+groq>=0.9
+wordcloud>=1.9                  # optional; dashboard falls back to a bar chart
+
+# ---------------------------------------------------------------------------
+# v3 — real source connectors
+# ---------------------------------------------------------------------------
+praw>=7.7
+tweepy>=4.14
