@@ -1,0 +1,26 @@
+# Tooling configuration only -- PulseStream is run as scripts, not installed
+# as a package, so there is no [project] section.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = [".venv", ".local_sink"]
+
+[tool.ruff.lint]
+# Defaults (E, F) plus import sorting and a few bug-catching rules.
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+    "E501",   # line length is handled by the formatter, not enforced here
+    "B008",   # false positives on dataclass field(default_factory=...)
+    "UP017",  # codebase consistently uses timezone.utc, not the datetime.UTC alias
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests reach into module internals on purpose.
+"tests/*" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Quiet the noisy pipeline loggers; tests assert on behaviour, not log output.
+log_cli = false
+filterwarnings = ["error::DeprecationWarning:consumer", "error::DeprecationWarning:producer"]

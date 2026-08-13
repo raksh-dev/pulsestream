@@ -28,6 +28,11 @@ ENV/
 local_stream.jsonl
 *.jsonl
 
+# Runtime state: dead-letter log and Kinesis shard checkpoints
+rejects.jsonl
+.kinesis_checkpoints.json
+*.log
+
 # Testing / coverage
 .pytest_cache/
 .coverage

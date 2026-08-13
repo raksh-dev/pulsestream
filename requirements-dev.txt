@@ -1,0 +1,11 @@
+# Test/lint dependencies only -- the subset the offline test suite needs.
+# The full runtime stack (cloud SDKs, torch/KeyBERT, Streamlit) lives in
+# requirements.txt and is deliberately NOT installed in CI: every test runs
+# without AWS, Snowflake, Groq, or an embedding model download.
+python-dotenv>=1.0,<2.0
+faker>=24.0,<41.0
+vaderSentiment>=3.3.2,<4.0
+pandas>=2.1,<4.0
+
+pytest>=8.0,<10.0
+ruff>=0.5,<1.0

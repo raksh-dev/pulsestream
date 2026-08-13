@@ -4,13 +4,20 @@ snowpark_jobs.py  (v2)
 Snowpark Python transformation jobs that turn REVIEWS_RAW into analytics-ready
 aggregates. Two jobs:
 
-  1. hourly_rollup()      -> per (product, hour): volume, avg sentiment score,
-                             and % positive/neutral/negative breakdown.
-  2. keyword_frequency()  -> per (day, sentiment_label): top keywords + counts.
+  1. hourly_rollup()      -> SENTIMENT_AGG: per (product, hour): volume, avg
+                             sentiment score, % positive/neutral/negative.
+  2. keyword_frequency()  -> KEYWORD_FREQ: per (day, sentiment_label): top
+                             keywords + counts.
 
-Both write to SENTIMENT_AGG (see schema_v2.sql). Run standalone on a schedule
-(cron) or register as a Snowflake stored procedure driven by a Task -- the DDL
-for the Task version is in schema_v2.sql.
+Both refresh their target table atomically: results are built into a transient
+table which is then swapped in via ALTER TABLE ... SWAP WITH, so readers (the
+dashboard, the anomaly job) never observe an empty or half-filled aggregate
+mid-refresh (GAPS.md A6). Rows are deduplicated by review_id first, since
+Snowpipe is at-least-once and a consumer restart can re-emit records
+(GAPS.md D1).
+
+Run standalone on a schedule (cron) or register as a Snowflake stored procedure
+driven by a Task -- the DDL for the Task version is in schema_v2.sql.
 
 Usage:
     python snowpark_jobs.py                 # run both jobs once
@@ -37,11 +44,35 @@ def _session():
     return Session.builder.configs(config.SNOWFLAKE.snowpark_config()).create()
 
 
+def _atomic_swap(session, staging_table: str, target_table: str) -> None:
+    """Swap a freshly built staging table into place, then drop the old data.
+
+    ALTER TABLE ... SWAP WITH is a metadata-only, atomic rename pair, so
+    readers see either the entire previous snapshot or the entire new one --
+    never the empty window that DELETE-then-append leaves open (GAPS.md A6).
+    """
+    session.sql(f"ALTER TABLE {staging_table} SWAP WITH {target_table}").collect()
+    session.sql(f"DROP TABLE IF EXISTS {staging_table}").collect()
+
+
+def _deduped_reviews(session):
+    """REVIEWS_RAW with at-least-once duplicates collapsed by review_id (D1)."""
+    return session.sql(
+        """
+        SELECT *
+        FROM REVIEWS_RAW
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY review_id ORDER BY _ingested_at DESC
+        ) = 1
+        """
+    )
+
+
 def hourly_rollup(session) -> int:
     """Per product/hour sentiment rollup -> SENTIMENT_AGG (agg_type='hourly')."""
     from snowflake.snowpark import functions as F
 
-    df = session.table("REVIEWS_RAW")
+    df = _deduped_reviews(session)
     rollup = (
         df.with_column("hour_bucket", F.date_trunc("hour", F.col("TIMESTAMP")))
         .group_by("PRODUCT_ID", "hour_bucket")
@@ -64,10 +95,22 @@ def hourly_rollup(session) -> int:
             F.current_timestamp().alias("COMPUTED_AT"),
         )
     )
-    # Idempotent refresh: clear hourly rows, then append the freshly computed set.
-    session.sql("DELETE FROM SENTIMENT_AGG WHERE agg_type = 'hourly'").collect()
-    rollup.write.mode("append").save_as_table("SENTIMENT_AGG")
-    n = rollup.count()
+    # Atomic refresh (GAPS.md A6): build the full new snapshot in a staging
+    # table, carry over any non-hourly rows, then swap it in.
+    staging = "SENTIMENT_AGG_STAGING"
+    session.sql(f"DROP TABLE IF EXISTS {staging}").collect()
+    session.sql(f"CREATE TABLE {staging} LIKE SENTIMENT_AGG").collect()
+    # column_order="name" rather than the positional default: the aliases above
+    # match the DDL column names, and matching by name survives a future column
+    # reorder in schema_v2.sql instead of silently writing values to the wrong
+    # columns.
+    rollup.write.mode("append").save_as_table(staging, column_order="name")
+    n = session.table(staging).count()
+    # Preserve rows this job doesn't own (e.g. a future 'daily' agg_type).
+    session.sql(
+        f"INSERT INTO {staging} SELECT * FROM SENTIMENT_AGG WHERE agg_type != 'hourly'"
+    ).collect()
+    _atomic_swap(session, staging, "SENTIMENT_AGG")
     log.info("hourly_rollup wrote %d rows", n)
     return n
 
@@ -76,7 +119,7 @@ def keyword_frequency(session) -> int:
     """Top keywords per day per sentiment label -> KEYWORD_FREQ table."""
     from snowflake.snowpark import functions as F
 
-    df = session.table("REVIEWS_RAW")
+    df = _deduped_reviews(session)
     # Explode the KEYWORDS array into one row per keyword (v2 enrichment column).
     exploded = (
         df.filter(F.col("KEYWORDS").is_not_null())
@@ -89,9 +132,14 @@ def keyword_frequency(session) -> int:
         .group_by("DAY", "SENTIMENT_LABEL", "KEYWORD")
         .agg(F.count("*").alias("FREQ"))
     )
-    session.sql("DELETE FROM KEYWORD_FREQ").collect()
-    exploded.write.mode("append").save_as_table("KEYWORD_FREQ")
-    n = exploded.count()
+    staging = "KEYWORD_FREQ_STAGING"
+    session.sql(f"DROP TABLE IF EXISTS {staging}").collect()
+    session.sql(f"CREATE TABLE {staging} LIKE KEYWORD_FREQ").collect()
+    exploded.write.mode("append").save_as_table(staging, column_order="name")
+    # Count the staged rows rather than re-running the whole aggregation just
+    # for a log line (GAPS.md A6).
+    n = session.table(staging).count()
+    _atomic_swap(session, staging, "KEYWORD_FREQ")
     log.info("keyword_frequency wrote %d rows", n)
     return n
 

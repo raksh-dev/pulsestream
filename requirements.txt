@@ -1,29 +1,42 @@
+# Runtime dependencies, grouped by version.
+#
+# Upper bounds are deliberate (GAPS.md O3): torch (via sentence-transformers),
+# streamlit and snowpark all ship breaking changes in minor releases, and an
+# unbounded `>=` meant a fresh install could silently pick one up. These are
+# intent ranges -- for reproducible deploys, generate a lock from this file:
+#     pip install pip-tools && pip-compile requirements.txt -o requirements.lock
+# Test/lint dependencies live in requirements-dev.txt.
+
 # ---------------------------------------------------------------------------
 # Core / v1
 # ---------------------------------------------------------------------------
-python-dotenv>=1.0
-faker>=24.0
-boto3>=1.34
-vaderSentiment>=3.3.2
-snowflake-connector-python>=3.7
-pandas>=2.1
+python-dotenv>=1.0,<2.0
+faker>=24.0,<41.0
+boto3>=1.34,<2.0
+vaderSentiment>=3.3.2,<4.0
+snowflake-connector-python>=3.7,<4.0
+pandas>=2.1,<4.0
 
 # Dashboard (v1+)
-streamlit>=1.33
-plotly>=5.20
+streamlit>=1.33,<2.0
+plotly>=5.20,<7.0
 
 # ---------------------------------------------------------------------------
 # v2 — enrichment + Snowpark + LLM
 # ---------------------------------------------------------------------------
-langdetect>=1.0.9
-keybert>=0.8
-sentence-transformers>=2.6      # pulled in by KeyBERT (also installs torch)
-snowflake-snowpark-python>=1.14
-groq>=0.9
-wordcloud>=1.9                  # optional; dashboard falls back to a bar chart
+langdetect>=1.0.9,<2.0
+keybert>=0.8,<1.0
+sentence-transformers>=2.6,<6.0   # pulled in by KeyBERT (also installs torch)
+snowflake-snowpark-python>=1.14,<2.0
+groq>=0.9,<1.0
+wordcloud>=1.9,<2.0               # optional; dashboard falls back to a bar chart
+
+# Key-pair auth for Snowflake (GAPS.md S3); also a transitive dep of the
+# connector, pinned here because config.py imports it directly.
+cryptography>=42.0,<47.0
 
 # ---------------------------------------------------------------------------
 # v3 — real source connectors
 # ---------------------------------------------------------------------------
-praw>=7.7
-tweepy>=4.14
+praw>=7.7,<8.0
+tweepy>=4.14,<5.0

@@ -15,13 +15,12 @@ Usage:
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import sys
 from datetime import datetime, timezone
 
 import config
-from producer import Publisher
+from producer import Publisher, hash_author
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s [twitter] %(message)s"
@@ -42,18 +41,39 @@ def _to_record(tweet, matching_rule: str) -> dict:
         "timestamp": ts,
         "source_type": "social",
         "platform": "twitter",
-        "author_id": hashlib.sha256(author.encode()).hexdigest()[:16],
+        "author_id": hash_author(author),
         "geo_region": "unknown",
     }
 
 
-def _build_stream(publisher: "Publisher"):
+def _rule_to_product_id(matching_rules) -> str:
+    """Pick the product_id from the rule(s) a tweet matched (GAPS.md B6).
+
+    Rules are tagged with their keyword in _sync_rules, so the tag is the
+    grouping axis the schema expects. Falls back to the rule's query value,
+    then to "twitter" if the API sent no rule metadata.
+    """
+    if not matching_rules:
+        return "twitter"
+    first = matching_rules[0]
+    return getattr(first, "tag", None) or getattr(first, "value", None) or "twitter"
+
+
+def _build_stream(publisher: Publisher):
     import tweepy
 
     class PipelineStream(tweepy.StreamingClient):
-        def on_tweet(self, tweet):  # noqa: N802 (tweepy callback name)
+        # on_response (not on_tweet) is the callback that carries
+        # matching_rules, which is what makes per-keyword product_id possible.
+        def on_response(self, response):  # noqa: N802 (tweepy callback name)
+            tweet = getattr(response, "data", None)
+            if tweet is None:
+                return
             try:
-                publisher.put(_to_record(tweet, ""))
+                product_id = _rule_to_product_id(
+                    getattr(response, "matching_rules", None)
+                )
+                publisher.put(_to_record(tweet, product_id))
             except Exception as exc:
                 log.debug("skip tweet: %s", exc)
 
@@ -72,9 +92,13 @@ def _sync_rules(stream, keywords: list[str]) -> None:
     existing = stream.get_rules()
     if existing and existing.data:
         stream.delete_rules([r.id for r in existing.data])
-    rules = [tweepy.StreamRule(f'"{kw}" -is:retweet lang:en') for kw in keywords]
+    # Tag each rule with its keyword so matched tweets can be attributed back
+    # to it as product_id (GAPS.md B6).
+    rules = [
+        tweepy.StreamRule(f'"{kw}" -is:retweet lang:en', tag=kw) for kw in keywords
+    ]
     stream.add_rules(rules)
-    log.info("active rules: %s", [r.value for r in rules])
+    log.info("active rules: %s", [(r.tag, r.value) for r in rules])
 
 
 def run() -> None:

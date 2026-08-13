@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import logging
 import random
@@ -64,6 +65,33 @@ NEGATIVE = [
 ]
 
 
+_warned_missing_hash_key = False
+
+
+def hash_author(author: str) -> str:
+    """Pseudonymize an author id with a keyed HMAC (GAPS.md S5).
+
+    Usernames are enumerable, so an unsalted SHA-256 truncated to 16 hex chars
+    was reversible by dictionary lookup. HMAC-SHA256 with a secret key from the
+    environment, keeping the full digest, fixes both that and the collision
+    odds of truncation. Connectors import this so all sources hash alike.
+    """
+    global _warned_missing_hash_key
+    key = config.AUTHOR_HASH_KEY
+    if not key:
+        if not _warned_missing_hash_key:
+            log.warning(
+                "AUTHOR_HASH_KEY is not set -- author ids fall back to an "
+                "unsalted hash, which is reversible for known usernames. "
+                "Set AUTHOR_HASH_KEY in .env (see GAPS.md S5)."
+            )
+            _warned_missing_hash_key = True
+        return hashlib.sha256((author or "").encode()).hexdigest()
+    return hmac.new(
+        key.encode(), (author or "").encode(), hashlib.sha256
+    ).hexdigest()
+
+
 def _make_text(star_rating: int) -> str:
     if star_rating >= 4:
         return random.choice(POSITIVE)
@@ -88,7 +116,7 @@ def generate_review() -> dict:
         # forward-compatible v3 fields:
         "source_type": "mock",
         "platform": source,
-        "author_id": hashlib.sha256(author_raw.encode()).hexdigest()[:16],
+        "author_id": hash_author(author_raw),
         "geo_region": random.choice(GEO_REGIONS),
     }
 
@@ -119,7 +147,8 @@ class Publisher:
             self._fh.write(data + "\n")
             self._fh.flush()
             return
-        # Partition by source so v3 multi-shard layout distributes evenly.
+        # Partition by product_id so the v3 multi-shard layout distributes
+        # evenly while keeping one product's records ordered within a shard.
         self._client.put_record(
             StreamName=config.KINESIS_STREAM_NAME,
             Data=(data + "\n").encode("utf-8"),

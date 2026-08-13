@@ -34,8 +34,10 @@ connectors/reddit.py v3  PRAW comment stream
 connectors/twitter.py v3 Tweepy filtered stream
 streamlit_app.py     dashboard (all versions, degrades gracefully)
 sql/snowpipe_setup.sql  v1 DDL + stage + pipe
-sql/schema_v2.sql       v2 tables + optional Task
+sql/schema_v2.sql       v2 tables + JOB_STATE + optional Task
 sql/schema_v3.sql       v3 schema extensions + alerts
+sql/roles.sql           least-privilege roles + pipe monitoring queries
+tests/                  offline pytest suite (unit + local-mode integration)
 deployment_guide.md     Streamlit-in-Snowflake deployment
 ```
 
@@ -46,6 +48,9 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env          # then fill in credentials
 ```
+
+On Windows: `.venv\Scripts\activate`, and set variables in `.env` rather than
+using the `VAR=x python ...` prefix shown below (which is bash-only).
 
 ## Quick start — no cloud needed (local mode)
 
@@ -120,9 +125,69 @@ dashboard inside Snowflake, see `deployment_guide.md`.
 - The mock producer already emits v3 fields (`source_type`, `platform`,
   hashed `author_id`, `geo_region`) so the schema never needs a breaking change.
 
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q            # 152 tests, no cloud accounts needed
+ruff check .
+```
+
+The suite is deliberately offline: it covers the pure functions (sentiment
+thresholds, dedup hashing, record schema, LLM output validation, anomaly
+statistics) plus a full `LOCAL_MODE` integration test that runs
+producer → stream → consumer → sink with zero mocks. CI runs both on every
+push ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+
+## Operational notes
+
+- **Mock-data + dedup footgun** — with `ENRICHMENT_ENABLED=true` and the
+  default `DEDUP_ENABLED=true`, the mock producer's small phrase bank means
+  almost every record after the first dozen is dropped as a duplicate. Set
+  `DEDUP_ENABLED=false` when demoing v2 with mock data. The consumer logs a
+  warning when it detects this combination.
+- **Start the consumer before the producer** on a first run — with no
+  checkpoint yet it reads from `LATEST`. After that it resumes from its
+  persisted per-shard sequence numbers.
+- **Rejected records** are appended to `rejects.jsonl` rather than dropped;
+  the consumer logs a running reject count. Malformed JSON and schema
+  violations no longer stop ingestion.
+- **Set `AUTHOR_HASH_KEY`** in `.env` — without it, author pseudonymization
+  falls back to an unsalted hash that's reversible for known usernames.
+- **Run `sql/roles.sql`** and switch off the default `SYSADMIN` role before
+  running anything beyond a personal sandbox.
+- **LLM output is untrusted input** — review text, especially from the v3
+  connectors, flows into the Groq prompt. The prompt delimits and hardens
+  against injection and the response is schema-validated, but summaries and
+  suggested actions are still AI-generated and unverified; the dashboard
+  labels them as such.
+
+## Known limitations
+
+Full audit with priorities in [`GAPS.md`](GAPS.md). The main open items:
+
+- **No dashboard authentication** — self-hosted `streamlit run` exposes all
+  sentiment data (and the Snowflake credential it holds) to anyone who can
+  reach the port. Use Streamlit-in-Snowflake or a reverse proxy with auth
+  (`GAPS.md` S2).
+- **Single-process consumer** — it now checkpoints, retries, and survives bad
+  records, but throughput is still bounded by one process and delivery is
+  at-least-once. Use KCL or a Lambda event-source mapping for production
+  volumes (`GAPS.md` A1).
+- **No containerization or process supervision** — steady state is several
+  long-running Python processes with no restart policy (`GAPS.md` O1).
+- **No retention policy or incremental aggregation** — every rollup rescans
+  `REVIEWS_RAW` (`GAPS.md` D2/D3).
+
 ## What's verified vs. what needs your accounts
 
-The Python modules are syntax-checked and self-consistent, but this repo can't
-be run end-to-end without live **AWS, Snowflake, Groq, Reddit, and Twitter**
-credentials. Start with local mode to validate the core logic, then layer in the
-cloud services per version.
+**Verified:** the test suite and lint pass, and the `LOCAL_MODE` path
+(producer → consumer → local sink) has been run end to end — including
+malformed and schema-violating records being dead-lettered while valid
+records land scored in the sink.
+
+**Not verified:** anything requiring a live account. The Snowflake DDL,
+Snowpark jobs (including the atomic-swap refresh), Snowpipe ingestion, Groq
+summarization, and the Reddit/Twitter connectors have not been executed
+against real services. Start with local mode, then layer in the cloud
+services per version and validate each one.

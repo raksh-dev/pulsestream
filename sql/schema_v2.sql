@@ -55,9 +55,26 @@ QUALIFY ROW_NUMBER() OVER (
     PARTITION BY product_id ORDER BY generated_at DESC
 ) = 1;
 
+-- ---------------------------------------------------------------------------
+-- Job bookkeeping: high-water marks so incremental jobs (llm_summarizer) can
+-- resume exactly where they left off instead of using a sliding time window
+-- that both misses late arrivals and re-processes overlaps.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS JOB_STATE (
+    job_name         STRING,
+    last_ingested_at TIMESTAMP_NTZ,
+    updated_at       TIMESTAMP_NTZ
+);
+
 -- ===========================================================================
 -- OPTIONAL: run the Snowpark aggregations inside Snowflake as Tasks instead of
--- external cron. Register snowpark_jobs as a stored procedure first, e.g.:
+-- external cron. This requires BOTH a stored procedure and a task. Neither is
+-- created by default -- uncomment both together once you've pasted in the
+-- hourly_rollup() body, or keep running `python snowpark_jobs.py` on cron.
+--
+-- Previously the CREATE TASK below was active while SP_HOURLY_ROLLUP() was only
+-- a comment, so resuming the task produced an hourly missing-procedure error
+-- (Snowflake validates a task body at run time, not creation time).
 --
 --   CREATE OR REPLACE PROCEDURE SP_HOURLY_ROLLUP()
 --     RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
@@ -69,12 +86,11 @@ QUALIFY ROW_NUMBER() OVER (
 --       return 'ok'
 --   $$;
 --
--- Then schedule it:
+--   CREATE TASK IF NOT EXISTS TASK_HOURLY_ROLLUP
+--     WAREHOUSE = COMPUTE_WH
+--     SCHEDULE = '60 MINUTE'
+--     AS CALL SP_HOURLY_ROLLUP();
+--
+--   -- Tasks are created suspended; resume to activate:
+--   ALTER TASK TASK_HOURLY_ROLLUP RESUME;
 -- ===========================================================================
-CREATE TASK IF NOT EXISTS TASK_HOURLY_ROLLUP
-  WAREHOUSE = COMPUTE_WH
-  SCHEDULE = '60 MINUTE'
-  AS CALL SP_HOURLY_ROLLUP();
-
--- Tasks are created suspended; resume to activate:
--- ALTER TASK TASK_HOURLY_ROLLUP RESUME;

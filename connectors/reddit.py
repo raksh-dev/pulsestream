@@ -13,13 +13,12 @@ Usage:
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import sys
 from datetime import datetime, timezone
 
 import config
-from producer import Publisher  # reuse the v1 publisher (Kinesis or local)
+from producer import Publisher, hash_author  # reuse the v1 publisher + hashing
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s [reddit] %(message)s"
@@ -42,7 +41,7 @@ def _to_record(comment) -> dict:
         ).isoformat(),
         "source_type": "social",
         "platform": "reddit",
-        "author_id": hashlib.sha256(author.encode()).hexdigest()[:16],
+        "author_id": hash_author(author),
         "geo_region": "unknown",
     }
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections import OrderedDict
 
 import config
 
@@ -43,7 +44,12 @@ class Enricher:
     def __init__(self, top_n: int | None = None, dedup: bool | None = None) -> None:
         self.top_n = top_n if top_n is not None else config.KEYBERT_TOP_N
         self.dedup = dedup if dedup is not None else config.DEDUP_ENABLED
-        self._seen_hashes: set[str] = set()
+        # LRU-bounded so a long-running consumer doesn't grow this set forever
+        # (GAPS.md A3). Still resets on restart -- that's a known limitation,
+        # not fixed here; see the mock-data warning below and README/RUNBOOK.
+        self._seen_hashes: OrderedDict[str, None] = OrderedDict()
+        self._max_hashes = config.DEDUP_MAX_HASHES
+        self._warned_mock_dedup = False
 
         # langdetect is deterministic only with a fixed seed.
         from langdetect import DetectorFactory
@@ -97,10 +103,22 @@ class Enricher:
         h = text_hash(text)
 
         if self.dedup:
+            if record.get("source_type") == "mock" and not self._warned_mock_dedup:
+                log.warning(
+                    "DEDUP_ENABLED=true with source_type='mock': the mock "
+                    "producer's small phrase bank means most records after "
+                    "the first dozen will be dropped as duplicates -- this "
+                    "is expected. Set DEDUP_ENABLED=false when demoing v2 "
+                    "with mock data (see GAPS.md A3)."
+                )
+                self._warned_mock_dedup = True
             if h in self._seen_hashes:
+                self._seen_hashes.move_to_end(h)
                 log.debug("dropping duplicate review %s", record.get("review_id"))
                 return None
-            self._seen_hashes.add(h)
+            self._seen_hashes[h] = None
+            if len(self._seen_hashes) > self._max_hashes:
+                self._seen_hashes.popitem(last=False)  # evict least-recently-seen
 
         record["text_hash"] = h
         record["language"] = self._detect(text)
